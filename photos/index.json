@@ -1,5 +1,68 @@
 [
   {
+    "id": "mx6chopm3ff0",
+    "url": "https://raw.githubusercontent.com/Nana77mii/studio-photos/main/photos/opt/mx6chopm3ff0-full.webp",
+    "src": {
+      "thumb": "photos/opt/mx6chopm3ff0-thumb.webp",
+      "frame": "photos/opt/mx6chopm3ff0-frame.webp",
+      "full": "photos/opt/mx6chopm3ff0-full.webp"
+    },
+    "location": "Fengguo Temple, Jinzhou",
+    "date": "2026-10-02",
+    "year": "2026",
+    "month": "10",
+    "category": "ARCHITECTURE",
+    "camera": "CANON EOS 80D",
+    "lens": "EF-S18-135mm f/3.5-5.6 IS USM | 24mm  f/4  1/125s  ISO 2000",
+    "caption": "",
+    "w": 6000,
+    "h": 4000,
+    "artist": "SHIBO",
+    "whiteBalance": "Manual"
+  },
+  {
+    "id": "mx6cho2j846x",
+    "url": "https://raw.githubusercontent.com/Nana77mii/studio-photos/main/photos/opt/mx6cho2j846x-full.webp",
+    "src": {
+      "thumb": "photos/opt/mx6cho2j846x-thumb.webp",
+      "frame": "photos/opt/mx6cho2j846x-frame.webp",
+      "full": "photos/opt/mx6cho2j846x-full.webp"
+    },
+    "location": "Fengguo Temple, Jinzhou",
+    "date": "2026-10-02",
+    "year": "2026",
+    "month": "10",
+    "category": "ARCHITECTURE",
+    "camera": "CANON EOS 80D",
+    "lens": "EF-S18-135mm f/3.5-5.6 IS USM | 50mm  f/7.1  1/400s  ISO 100  EV -0.67",
+    "caption": "",
+    "w": 4000,
+    "h": 3645,
+    "artist": "SHIBO",
+    "whiteBalance": "Manual"
+  },
+  {
+    "id": "mx6cho2k4akh",
+    "url": "https://raw.githubusercontent.com/Nana77mii/studio-photos/main/photos/opt/mx6cho2k4akh-full.webp",
+    "src": {
+      "thumb": "photos/opt/mx6cho2k4akh-thumb.webp",
+      "frame": "photos/opt/mx6cho2k4akh-frame.webp",
+      "full": "photos/opt/mx6cho2k4akh-full.webp"
+    },
+    "location": "Fengguo Temple, Jinzhou",
+    "date": "2026-10-02",
+    "year": "2026",
+    "month": "10",
+    "category": "ARCHITECTURE",
+    "camera": "CANON EOS 80D",
+    "lens": "EF-S18-135mm f/3.5-5.6 IS USM | 59mm  f/7.1  1/125s  ISO 100  EV -1",
+    "caption": "",
+    "w": 3678,
+    "h": 5517,
+    "artist": "SHIBO",
+    "whiteBalance": "Manual"
+  },
+  {
     "id": "mv9r971lt8ev",
     "url": "https://raw.githubusercontent.com/Nana77mii/studio-photos/main/photos/mv9r971lt8ev.jpg",
     "location": "Tai Hang, HongKong SAR",
