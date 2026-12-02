@@ -45,9 +45,14 @@ Nothing in the browsing path touches a master negative or a third-party resize p
 
 | Tier | Long edge | Typical weight | Used by |
 |---|---|---|---|
-| `thumb` | 600 px | ~25 KB | admin gallery |
-| `frame` | 1600 px | ~100 KB | contact-sheet cards |
-| `full` | 3000 px | ~400 KB | detail view, lightbox, zoom |
+| `thumb` | 1000 px | ~45 KB | contact-sheet cards (2-up / 3-up), admin gallery |
+| `frame` | 2000 px | ~180 KB | big cards on a 1× display, detail view fallback |
+| `full` | 3000 px | ~400 KB | lead print, detail view, lightbox, zoom |
+
+`srcset` descriptors come from `srcW` on the row (the width actually encoded at
+upload). Rows written before `srcW` existed are read at their historical
+600 / 1600 / 3000, so an old 600 px thumb is never advertised as 1000w — that
+mismatch is what makes a browser stop upgrading and draw a soft image.
 
 Every manifest row carries the three URLs (`src.thumb` / `src.frame` / `src.full`) as
 **relative paths**, so the same JSON works on the project Pages URL and on

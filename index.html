@@ -1165,6 +1165,9 @@ let previousView = "home";
 let ghConfig = {};
 let selectedFile = null;
 let photosCache = [];
+// First-screen images load eagerly; everything below the fold stays lazy. The
+// budget is per render, so five rolls don't each claim four eager slots.
+let eagerBudget = 0;
 let editingPhotoId = null;
 let editModeActive = false;
 let editLayouts = {};      // id → { order:number }
@@ -1472,7 +1475,7 @@ async function ghFetch(path, opts = {}) {
    print ~400 KB, and neither needs a cold round-trip through wsrv.nl.
    Rows without `src` (older frames) still fall back to the proxy, and every
    <img> keeps an onerror fallback to `url`, so nothing can blank the site. */
-const RENDITION = { lead: 3000, frame: 1600, detail: 3000, lightbox: 3000, hero: 2400, admin: 600 };
+const RENDITION = { lead: 3000, frame: 2000, detail: 3000, lightbox: 3000, hero: 2400, admin: 1000 };
 function thumbUrl(url, w, q) {
   if (!/\.(jpe?g|png|webp|gif|avif)(\?|$)/i.test(url)) return url;
   const quality = q ?? (w >= 3000 ? 92 : 90);
@@ -1515,9 +1518,18 @@ function tierWidth(photo, edge) {
   return Math.max(1, Math.round(w * Math.min(1, edge / Math.max(w, h))));
 }
 
+// `srcset` descriptors must describe the bytes actually on the server, or the
+// browser's density heuristics lie: a 600 px file advertised as 1000w is drawn
+// as if it were sharp and never upgrades to the frame. Rows written since
+// `srcW` exists carry the encoded width; older rows were encoded at 600/1600/3000.
 function tierSrcset(photo, tiers = ["thumb", "frame", "full"]) {
-  const edges = { thumb: 600, frame: 1600, full: 3000 };
-  return tiers.map(t => `${tierSrc(photo, t)} ${tierWidth(photo, edges[t])}w`).join(", ");
+  const CURRENT  = { thumb: 1000, frame: 2000, full: 3000 };
+  const LEGACY   = { thumb: 600,  frame: 1600, full: 3000 };
+  const stamp = photo && photo.srcW;
+  return tiers.map(t => {
+    const edge = (stamp && Number(stamp[t])) || (stamp ? CURRENT[t] : LEGACY[t]);
+    return `${tierSrc(photo, t)} ${tierWidth(photo, edge)}w`;
+  }).join(", ");
 }
 
 /* ── EXIF readout formatting ── */
@@ -1613,6 +1625,9 @@ async function mutateIndex(mutator) {
     try {
       await putFile("photos/index.json", b64, "Update photo index", sha);
       photosCache = next;
+      // Keep the public-view cache in step with what we just committed, so the
+      // admin's own Sanctuary doesn't briefly show the pre-upload sheet.
+      try { localStorage.setItem("photo_index_cache", JSON.stringify(next)); } catch {}
       return next;
     } catch (e) {
       if (attempt < 3 && /\b(409|sha|conflict)\b|does not match/i.test(e.message)) {
@@ -2269,7 +2284,9 @@ async function refreshResumeBanner() {
    a sheet frame drops from a proxied 1 MB to a static ~100 KB.
    Set UPLOAD_NEGATIVE to true to also archive the original master. */
 const UPLOAD_NEGATIVE = false;
-const TIERS = [["thumb", 600], ["frame", 1600], ["full", 3000]];
+// Quality is per tier: a 1000 px grid thumb can afford 0.88 (it is ~40 KB), while
+// the 3000 px print is judged at 1:1 on a Retina panel and does better at 0.82.
+const TIERS = [["thumb", 1000, 0.88], ["frame", 2000, 0.84], ["full", 3000, 0.82]];
 
 async function encodeTier(bitmap, longEdge, quality = 0.82) {
   const scale = Math.min(1, longEdge / Math.max(bitmap.width, bitmap.height));
@@ -2298,12 +2315,15 @@ async function encodeTier(bitmap, longEdge, quality = 0.82) {
 async function buildRenditions(file, id) {
   const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
   const out = [];
+  const widths = {};   // real pixel width per tier, stamped onto the row
   try {
-    for (const [tier, edge] of TIERS) {
-      const blob = await encodeTier(bitmap, edge);
+    for (const [tier, edge, q] of TIERS) {
+      const blob = await encodeTier(bitmap, edge, q);
+      const scale = Math.min(1, edge / Math.max(bitmap.width, bitmap.height));
+      widths[tier] = Math.max(1, Math.round(bitmap.width * scale));
       out.push({ tier, path: `photos/opt/${id}-${tier}.webp`, blob });
     }
-    return { files: out, w: bitmap.width, h: bitmap.height };
+    return { files: out, widths, w: bitmap.width, h: bitmap.height };
   } finally {
     bitmap.close?.();
   }
@@ -2439,7 +2459,7 @@ async function preparePhoto(file) {
   const title    = (batchTitles[file.name] || "").trim();
 
   const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-  const { files, w, h } = await buildRenditions(file, id);
+  const { files, widths, w, h } = await buildRenditions(file, id);
 
   if (UPLOAD_NEGATIVE) {
     const ext = (file.name.split(".").pop() || "jpg").toLowerCase();
@@ -2452,6 +2472,7 @@ async function preparePhoto(file) {
     id,
     url: `https://raw.githubusercontent.com/${getConfig().owner}/${getConfig().repo}/${getConfig().branch}/photos/opt/${id}-full.webp`,
     src: { thumb: `photos/opt/${id}-thumb.webp`, frame: `photos/opt/${id}-frame.webp`, full: `photos/opt/${id}-full.webp` },
+    srcW: widths,   // so srcset descriptors match the files, whatever TIERS becomes next
     location, date, year, month, category, camera, lens, caption, w, h
   };
   if (title) record.title = title;
@@ -2575,29 +2596,49 @@ async function loadAdminGallery() {
 /* ═══════════════════════════════════════════════════════════
    PHOTO AUDIT — actual files in photos/ are the source of truth
 ═══════════════════════════════════════════════════════════ */
-// List real image files via the Contents API and diff against index.json.
+// Diff the manifest against the files visitors actually download.
+// A row is backed by its three renditions in photos/opt/. The masters in
+// photos/*.jpg are an *optional* archive (UPLOAD_NEGATIVE is off by default),
+// so a missing master is reported as a count, never as an error — counting
+// masters made every normal upload look like "10 rows with no file".
 async function auditPhotos() {
   const cfg = getConfig();
   if (!cfg.owner || !cfg.repo || !cfg.token) return null;
-  let dirItems;
-  try { dirItems = await ghFetch("/contents/photos"); }
-  catch { return null; }
-  const isImg = n => /\.(jpe?g|png|cr2)$/i.test(n);
-  const files = dirItems
+  let dirItems, optItems;
+  try {
+    [dirItems, optItems] = await Promise.all([
+      ghFetch("/contents/photos"),
+      ghFetch("/contents/photos/opt").catch(() => []),
+    ]);
+  } catch { return null; }
+  const isImg = n => /\.(jpe?g|png|cr2|tiff?)$/i.test(n);
+  const masters = dirItems
     .filter(it => it.type === "file" && isImg(it.name) && !/^hero\./i.test(it.name))
-    .map(it => ({ id: it.name.replace(/\.[^.]+$/, ""), name: it.name, ext: it.name.split(".").pop().toLowerCase() }));
+    .map(it => ({ id: it.name.replace(/\.[^.]+$/, ""), name: it.name }));
+  const masterIds = new Set(masters.map(f => f.id));
+  const optNames = new Set((Array.isArray(optItems) ? optItems : [])
+    .filter(it => it.type === "file").map(it => it.name));
   let indexed = [];
   try {
     const data = await ghFetch("/contents/photos/index.json");
     indexed = JSON.parse(decodeURIComponent(escape(atob(data.content.replace(/\s/g, "")))));
   } catch { indexed = []; }
   const indexedIds = new Set(indexed.map(p => p.id));
-  const fileIds = new Set(files.map(f => f.id));
+  const basename = rel => String(rel || "").split("/").pop();
+  // Healthy = every rendition the row advertises is present on the server.
+  // If photos/opt/ can't be listed (older repo, or a 404 on the directory),
+  // fall back to the master check rather than declaring every row broken.
+  const hasRenditions = (p) => {
+    const src = p.src;
+    if (!src || !src.thumb || optNames.size === 0) return masterIds.has(p.id);
+    return ["thumb", "frame", "full"].every(t => !src[t] || optNames.has(basename(src[t])));
+  };
   return {
-    fileCount: files.length,
+    fileCount: masters.length,
     indexCount: indexed.length,
-    orphans:  files.filter(f => !indexedIds.has(f.id)),   // file on disk, not in index
-    dangling: indexed.filter(p => !fileIds.has(p.id)),    // index row, no file
+    orphans:  masters.filter(f => !indexedIds.has(f.id)),   // file on disk, not in index
+    dangling: indexed.filter(p => !hasRenditions(p)),       // index row, no served file
+    unarchived: indexed.filter(p => !masterIds.has(p.id)),  // no master negative — normal
   };
 }
 
@@ -2615,13 +2656,16 @@ async function refreshPhotoAudit() {
   box.style.background  = inSync ? "rgba(120,220,120,0.06)" : "rgba(230,170,70,0.08)";
   box.style.color       = inSync ? "#86d986" : "#e9b65a";
   if (inSync) {
-    msg.innerHTML = `<span class="material-symbols-outlined text-sm">check_circle</span> In sync — ${a.fileCount} files, ${a.indexCount} indexed.`;
+    const arch = a.unarchived.length
+      ? ` · ${a.unarchived.length} without an archived master`
+      : "";
+    msg.innerHTML = `<span class="material-symbols-outlined text-sm">check_circle</span> In sync — ${a.indexCount} frames served${arch}.`;
     fixBtn.classList.add("hidden");
   } else {
     const parts = [];
+    if (a.dangling.length) parts.push(`${a.dangling.length} row${a.dangling.length>1?"s":""} with missing renditions`);
     if (a.orphans.length)  parts.push(`${a.orphans.length} file${a.orphans.length>1?"s":""} not in index`);
-    if (a.dangling.length) parts.push(`${a.dangling.length} index row${a.dangling.length>1?"s":""} with no file`);
-    msg.innerHTML = `<span class="material-symbols-outlined text-sm">warning</span> ${a.fileCount} files vs ${a.indexCount} indexed — ${parts.join(", ")}.`;
+    msg.innerHTML = `<span class="material-symbols-outlined text-sm">warning</span> ${a.indexCount} indexed, ${a.fileCount} masters on disk — ${parts.join(", ")}.`;
     fixBtn.classList.toggle("hidden", a.orphans.length === 0);
   }
 }
@@ -3590,22 +3634,47 @@ async function loadChronicles() {
 /* ═══════════════════════════════════════════════════════════
    SANCTUARY TIMELINE (Public View)
 ═══════════════════════════════════════════════════════════ */
+const INDEX_CACHE_KEY = "photo_index_cache";
+
 async function loadTimeline() {
   const container = document.getElementById("timeline-container");
   const loading = document.getElementById("timeline-loading");
-  if (loading) { loading.style.display = ""; loading.textContent = "Loading portfolio…"; }
+
+  // Paint from the last manifest we saw, then reconcile. A repeat visit shows the
+  // contact sheet immediately instead of an empty "Developing…" panel waiting on
+  // a CDN round-trip; if main has moved, the rerender lands a beat later. The
+  // admin never takes this path (readIndex hits the Contents API with a token),
+  // so a fresh upload is never masked by the cache.
+  let paintedFromCache = false;
   try {
-    const photos = await readIndex();
-    photosCache = photos;
+    const cached = localStorage.getItem(INDEX_CACHE_KEY);
+    if (cached) {
+      const rows = JSON.parse(cached);
+      if (Array.isArray(rows) && rows.length) {
+        photosCache = rows;
+        rerenderTimeline();
+        paintedFromCache = true;
+      }
+    }
+  } catch {}
+
+  if (loading && !paintedFromCache) { loading.style.display = ""; loading.textContent = "Loading portfolio…"; }
+  let fresh;
+  try {
+    fresh = await readIndex();
   } catch {
-    if (loading) loading.textContent = "Could not load portfolio.";
+    if (!paintedFromCache && loading) loading.textContent = "Could not load portfolio.";
     return;
   }
-  if (photosCache.length === 0) {
-    if (loading) loading.textContent = "No photos yet.";
+  if (!fresh || fresh.length === 0) {
+    if (!paintedFromCache && loading) loading.textContent = "No photos yet.";
     return;
   }
-  rerenderTimeline();
+  const changed = JSON.stringify(fresh) !== JSON.stringify(photosCache);
+  photosCache = fresh;
+  try { localStorage.setItem(INDEX_CACHE_KEY, JSON.stringify(fresh)); } catch {}
+  if (changed || !paintedFromCache) rerenderTimeline();
+  else if (loading) loading.style.display = "none";
 }
 
 function renderPhotoGrid(photos) {
@@ -3624,6 +3693,17 @@ function renderPhotoGrid(photos) {
 
   const card = (p, idx, k = 0, w = RENDITION.frame) => {
     const r = ratioOf(p);
+    const isLead = w >= 3000;   // the lead print spans the full column, so it needs its own `sizes`
+    // `sizes` must describe the *rendered* box, not the nominal tier. Saying
+    // "420px" for a lead that is actually 1100 CSS px wide makes the browser
+    // pick a 1600 px file for a 2436 px slot on a Retina panel — the single
+    // biggest source of "the previews look soft". Frame numbers below the fold
+    // stay lazy; the first four are eager so the first screen has no blank slots.
+    const sizesAttr = isLead
+      ? "(max-width: 767px) 92vw, (max-width: 1279px) 88vw, 1150px"
+      : "(max-width: 767px) 92vw, (max-width: 1279px) 46vw, (min-width: 1280px) 31vw, 420px";
+    const eager = eagerBudget > 0;
+    if (eager) eagerBudget--;
     const frameNo = String((idx == null ? 0 : idx) + 1).padStart(2, "0"); // contact-sheet frame index
     const savedScale = (editModeActive ? editLayouts : layouts)[p.id]?.scale || 1;
     const scaleStyle = savedScale !== 1 ? `transform:scale(${savedScale});` : '';
@@ -3646,8 +3726,8 @@ function renderPhotoGrid(photos) {
         <span class="frame-num">${frameNo}</span>
         <img src="${tierSrc(p, w >= 3000 ? 'full' : 'frame')}"
              srcset="${tierSrcset(p)}"
-             sizes="(max-width: 767px) 92vw, (max-width: 1279px) 46vw, 420px"
-             data-full="${p.url}" alt="${p.title || p.location}" class="gallery-img img-develop" loading="lazy" decoding="async" onload="this.classList.add('loaded')" onerror="this.onerror=null;this.src=this.dataset.full"/>
+             sizes="${sizesAttr}"
+             data-full="${p.url}" alt="${p.title || p.location}" class="gallery-img img-develop" loading="${eager ? "eager" : "lazy"}" fetchpriority="${eager ? "high" : "auto"}" decoding="async" onload="this.classList.add('loaded')" onerror="this.onerror=null;this.src=this.dataset.full"/>
         <div class="frame-caption">
           <span class="fc-place">${p.title || p.location}</span>
           <span class="fc-meta photo-caption">${p.category || ""}${p.date ? " · " + p.date : ""}</span>
@@ -3881,6 +3961,7 @@ function rerenderTimeline() {
   const photos = photosCache;
   if (!container || photos.length === 0) return;
   if (loading) loading.style.display = "none";
+  eagerBudget = 4;
   const byYear = {};
   photos.forEach(p => {
     if (!byYear[p.year]) byYear[p.year] = {};
