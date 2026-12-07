@@ -19,7 +19,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <!-- The hero is the LCP element: pre-rendered at 2400px WebP (~116 KB) and started
      before the JS boot, so the first paint never waits on a 10.5 MB original. -->
-<link rel="preload" as="image" href="photos/opt/hero-2400.webp" fetchpriority="high">
+<link rel="preload" as="image" href="photos/opt/hero-2400.webp" imagesrcset="photos/opt/hero-1200.webp 1200w, photos/opt/hero-2400.webp 2400w, photos/opt/hero-3600.webp 3600w" imagesizes="100vw" fetchpriority="high">
 <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
 <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
 <!-- Darkroom type system: an expressive high-contrast serif for prints + a technical mono for the field-log readouts -->
@@ -517,6 +517,7 @@ body.fonts-ready { opacity:1; transition:opacity 0.15s; }
    just the viewport: 80px fixed nav offset + ~46px frame nav + 60px mat padding
    + a little breathing room. 82vh is the fallback where svh is unsupported; it
    is what used to push landscape titles below the fold on a 900px-tall window. */
+.print-mount.detail-mount { width:fit-content; max-width:100%; margin-inline:auto; }
 .print-mount.detail-mount img { width:auto; height:auto; max-width:100%; max-height:82vh; max-height:calc(100svh - 240px); object-fit:contain; margin:0 auto; }
 .detail-place { font-family:var(--serif) !important; font-weight:700 !important; color:var(--silver); line-height:0.98; letter-spacing:-0.02em; }
 .log-panel { border-top:1px solid var(--rule); }
@@ -758,7 +759,7 @@ body.fonts-ready { opacity:1; transition:opacity 0.15s; }
   <section class="hero-darkroom">
     <div class="hero-frame">
       <img id="hero-bg" alt="Hero" class="hero-img-in" style="display:none" fetchpriority="high"
-           onload="this.style.display=''" onerror="if(this.dataset.full&&this.src!==this.dataset.full){this.src=this.dataset.full}else{this.style.display='none'}"/>
+           onload="this.style.display=''" onerror="imgFallback(this)"/>
     </div>
     <div class="hero-vignette"></div>
 
@@ -1509,6 +1510,25 @@ function tierSrc(photo, tier) {
   const rel = photo && photo.src && photo.src[tier];
   if (rel) return new URL(rel, document.baseURI).href;
   return thumbUrl(photo.url, RENDITION[tier] || RENDITION.frame);
+}
+
+/* An <img> that 404s has one job: get the picture on screen somehow.
+   Setting `src` alone does nothing while `srcset` is still on the element —
+   srcset wins, so the browser keeps resolving the same broken candidate and
+   the frame stays an empty matboard. Dropping srcset/sizes first is what makes
+   the `data-full` fallback actually fire.
+
+   This is the difference between "just uploaded, and it's already visible"
+   and "just uploaded, and every new frame is a grey box until the Pages build
+   lands a minute later": the renditions exist on raw.githubusercontent the
+   moment the commit is accepted, so the fallback has somewhere to go. */
+function imgFallback(el) {
+  if (el.dataset.fallback === "1") return;          // one retry only, no loops
+  el.dataset.fallback = "1";
+  el.removeAttribute("srcset");
+  el.removeAttribute("sizes");
+  const full = el.dataset.full;
+  if (full) el.src = full;
 }
 
 /* Real pixel width of a tier, so srcset descriptors are honest rather than nominal. */
@@ -2571,7 +2591,7 @@ async function loadAdminGallery() {
     gallery.innerHTML = sorted.map(p => `
       <div class="relative group">
         <div class="bulk-checkbox" data-id="${p.id}" onclick="event.stopPropagation();togglePhotoSelect('${p.id}')"></div>
-        <img src="${tierSrc(p, 'thumb')}" data-full="${p.url}" class="photo-thumb w-full ghost-border" loading="lazy" decoding="async" alt="${p.location}" onerror="this.onerror=null;this.src=this.dataset.full"/>
+        <img src="${tierSrc(p, 'thumb')}" data-full="${p.url}" class="photo-thumb w-full ghost-border" loading="lazy" decoding="async" alt="${p.location}" onerror="imgFallback(this)"/>
         <div class="absolute inset-0 bg-black/70 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center gap-2 px-2">
           <p class="text-xs text-white text-center leading-tight">${p.title || p.location}<br/><span class="text-white/50">${p.date}</span></p>
           <div class="flex items-center gap-3">
@@ -3098,9 +3118,25 @@ function applySettings(s) {
     // Absolute URLs keep the old proxied behaviour, so existing settings still work.
     if (bg) {
       bg.dataset.full = s.heroBgUrl;
-      bg.src = /^https?:/i.test(s.heroBgUrl)
-        ? thumbUrl(s.heroBgUrl, RENDITION.hero)
-        : new URL(s.heroBgUrl, document.baseURI).href;
+      bg.dataset.fallback = "";
+      const staticHero = String(s.heroBgUrl).match(/\/?hero-(\d+)\.webp$/i);
+      if (staticHero) {
+        // The hero is full-bleed, so its demand scales with the *device* width:
+        // a 2x 1512px window needs 3024px of picture, and a 2400px file has to
+        // be stretched to fill it — the softest thing on the page. Offer the
+        // widths we have and let the browser pick one it can draw 1:1.
+        const at = (w) => new URL(s.heroBgUrl.replace(/hero-\d+\.webp$/i, `hero-${w}.webp`), document.baseURI).href;
+        bg.srcset = `${at(1200)} 1200w, ${at(2400)} 2400w, ${at(3600)} 3600w`;
+        bg.sizes = "100vw";
+        bg.src = at(RENDITION.hero);
+        bg.dataset.full = at(2400);   // if the widest one is missing, this is the floor
+      } else {
+        bg.removeAttribute("srcset");
+        bg.removeAttribute("sizes");
+        bg.src = /^https?:/i.test(s.heroBgUrl)
+          ? thumbUrl(s.heroBgUrl, RENDITION.hero)
+          : new URL(s.heroBgUrl, document.baseURI).href;
+      }
     }
     const thumb = document.getElementById("hero-bg-thumb");
     const empty = document.getElementById("hero-bg-thumb-empty");
@@ -3727,7 +3763,7 @@ function renderPhotoGrid(photos) {
         <img src="${tierSrc(p, w >= 3000 ? 'full' : 'frame')}"
              srcset="${tierSrcset(p)}"
              sizes="${sizesAttr}"
-             data-full="${p.url}" alt="${p.title || p.location}" class="gallery-img img-develop" loading="${eager ? "eager" : "lazy"}" fetchpriority="${eager ? "high" : "auto"}" decoding="async" onload="this.classList.add('loaded')" onerror="this.onerror=null;this.src=this.dataset.full"/>
+             data-full="${p.url}" alt="${p.title || p.location}" class="gallery-img img-develop" loading="${eager ? "eager" : "lazy"}" fetchpriority="${eager ? "high" : "auto"}" decoding="async" onload="this.classList.add('loaded')" onerror="imgFallback(this)"/>
         <div class="frame-caption">
           <span class="fc-place">${p.title || p.location}</span>
           <span class="fc-meta photo-caption">${p.category || ""}${p.date ? " · " + p.date : ""}</span>
@@ -4070,7 +4106,7 @@ function showDetail(id) {
           <img src="${tierSrc(photo, 'full')}"
                srcset="${tierSrcset(photo, ['frame', 'full'])}"
                sizes="(max-width: 1023px) 92vw, min(58vw, 1100px)"
-               data-full="${photo.url}" alt="${photo.location}" class="cursor-zoom-in img-develop" onload="this.classList.add('loaded')" onerror="this.onerror=null;this.src=this.dataset.full" onclick="openLightboxById('${photo.id}')"/>
+               data-full="${photo.url}" alt="${photo.location}" class="cursor-zoom-in img-develop" onload="this.classList.add('loaded')" onerror="imgFallback(this)" onclick="openLightboxById('${photo.id}')"/>
         </div>
       </div>
       <div class="lg:sticky lg:top-24">
@@ -4101,7 +4137,26 @@ function showDetail(id) {
   `;
 
   showView("detail");
+  requestAnimationFrame(fitDetailPrint);   // measure after the frame nav has laid out
 }
+
+/* Size the print against the height that is actually left on screen.
+   A CSS `calc(100svh - 240px)` is a guess about the chrome above the print
+   (nav + frame nav + margins); when the window is short, or svh is missing,
+   the guess overshoots and the bottom of a portrait frame falls below the fold
+   — which reads as "the photo is cut off". Measuring the mount's own top edge
+   is exact, and re-running on resize keeps it exact while dragging a window. */
+function fitDetailPrint() {
+  const mount = document.getElementById("detail-img-wrap");
+  const img = mount && mount.querySelector("img");
+  if (!img) return;
+  const top = mount.getBoundingClientRect().top + window.scrollY;
+  const budget = window.innerHeight - top - 72;   // 30px mat padding ×2 + air
+  img.style.maxHeight = Math.max(220, Math.floor(budget)) + "px";
+}
+window.addEventListener("resize", () => {
+  if (currentView === "detail" && currentDetailPhoto) fitDetailPrint();
+});
 
 // Step to the previous/next frame in display order (contact-sheet sequence).
 function navDetail(dir) {
@@ -4348,7 +4403,9 @@ function lightboxShow(url, photo) {
   // The 15–19 MB original is no longer fetched just to open a photo; it is
   // requested lazily only once the viewer actually zooms past 1.6×.
   img.src = photo ? tierSrc(photo, "full") : thumbUrl(url, RENDITION.lightbox);
+  img.dataset.full = photo ? photo.url : url;
   img.dataset.original = url;
+  img.dataset.fallback = "";          // fresh element state: allow one retry per photo
   img.dataset.originalLoaded = "";
   const hasNav = lbPos >= 0 && lbList.length > 1;
   document.getElementById("lb-prev").style.display = hasNav ? "" : "none";
@@ -4520,7 +4577,7 @@ document.addEventListener("DOMContentLoaded", () => {
   <button class="lb-close" onclick="closeLightbox()">&times;</button>
   <button id="lb-prev" class="lb-nav lb-prev" onclick="event.stopPropagation();lightboxNav(-1)" aria-label="Previous frame">&#8249;</button>
   <button id="lb-next" class="lb-nav lb-next" onclick="event.stopPropagation();lightboxNav(1)" aria-label="Next frame">&#8250;</button>
-  <img id="lightbox-img" src="" alt="" onclick="event.stopPropagation()" draggable="false"/>
+  <img id="lightbox-img" src="" alt="" onerror="imgFallback(this)" onclick="event.stopPropagation()" draggable="false"/>
   <p id="lb-caption" class="lb-caption"></p>
 </div>
 </body>
